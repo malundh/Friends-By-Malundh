@@ -34,15 +34,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-
-          mapfile -d '' archives < <(
-            find "$GITHUB_WORKSPACE" -maxdepth 1 -type f \\
-              -name 'GO2GETHER_3_5_65_SOURCE*.zip' -print0
-          )
+          shopt -s nullglob
+          archives=( "$GITHUB_WORKSPACE"/GO2GETHER_3_5_65_SOURCE*.zip )
 
           if [ "${#archives[@]}" -ne 1 ]; then
             echo "Expected exactly one GO2GETHER_3_5_65_SOURCE*.zip in the repository root."
-            find "$GITHUB_WORKSPACE" -maxdepth 1 -type f -printf '%f\\n'
+            printf 'Found: %s\n' "${archives[@]:-none}"
             exit 1
           fi
 
@@ -51,16 +48,13 @@ jobs:
           mkdir -p "$unpack_dir" "$GITHUB_WORKSPACE/source"
           unzip -q "${archives[0]}" -d "$unpack_dir"
 
-          mapfile -t manifests < <(
-            find "$unpack_dir" -type f -name pubspec.yaml -print
-          )
-
-          if [ "${#manifests[@]}" -ne 1 ]; then
-            echo "Expected exactly one pubspec.yaml in the source ZIP."
+          project_dir="$unpack_dir/GO2GETHER_3_5_65"
+          if [ ! -f "$project_dir/pubspec.yaml" ]; then
+            echo "The ZIP does not contain GO2GETHER_3_5_65/pubspec.yaml."
+            find "$unpack_dir" -maxdepth 3 -name pubspec.yaml -print
             exit 1
           fi
 
-          project_dir="$(dirname "${manifests[0]}")"
           cp -a "$project_dir/." "$GITHUB_WORKSPACE/source/"
 
           version="$(sed -n 's/^version: *//p' source/pubspec.yaml | head -1)"
@@ -82,11 +76,7 @@ jobs:
 
           cp android/AndroidManifest.go2together.xml "$RUNNER_TEMP/FriendsManifest.xml"
           rm -rf android
-
-          flutter create \\
-            --platforms=android \\
-            --org com.go2together \\
-            --project-name go2together .
+          flutter create --platforms=android --org com.go2together --project-name go2together .
 
           if [ -f test/widget_test.dart ]; then
             rm -f test/widget_test.dart
@@ -118,7 +108,11 @@ jobs:
 
       - name: Keep release verifier in sync with this workflow
         shell: bash
-        run: cp .github/workflows/android-apk.yml source/android-apk.yml
+        run: |
+          set -euo pipefail
+          mkdir -p source/.github/workflows
+          cp .github/workflows/android-apk.yml source/.github/workflows/android-apk.yml
+          cp .github/workflows/android-apk.yml source/android-apk.yml
 
       - name: Verify release configuration
         working-directory: source
@@ -139,7 +133,7 @@ jobs:
         working-directory: source
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL || 'https://wfssvvoiyytiyygbmbzr.supabase.co' }}
-          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY || 'sb_publishable_Y_NkQJjZaN0kDXBuH0y63g_4o10U_V7' }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY || 'sb_publishable_Y_NkQJjZaN0kDXBuH0y63g_4o10_U_V7' }}
           GOOGLE_MAPS_DEMO_KEY: ${{ secrets.GOOGLE_MAPS_DEMO_KEY }}
         run: |
           set -euo pipefail
@@ -149,10 +143,7 @@ jobs:
             exit 1
           fi
 
-          flutter build apk --release \\
-            --dart-define=SUPABASE_URL="$SUPABASE_URL" \\
-            --dart-define=SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY" \\
-            --dart-define=GOOGLE_MAPS_DEMO_KEY="$GOOGLE_MAPS_DEMO_KEY"
+          flutter build apk --release --dart-define=SUPABASE_URL="$SUPABASE_URL" --dart-define=SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY" --dart-define=GOOGLE_MAPS_DEMO_KEY="$GOOGLE_MAPS_DEMO_KEY"
 
           apk="build/app/outputs/flutter-apk/app-release.apk"
           test -s "$apk"
