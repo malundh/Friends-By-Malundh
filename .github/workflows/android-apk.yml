@@ -1,0 +1,138 @@
+
+name: Friends By Malundh - Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build Friends By Malundh
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.41.0'
+          cache: true
+
+      - name: Extract Flutter source
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mapfile -d '' archives < <(
+            find . -maxdepth 1 -type f \
+              -name 'GO2GETHER_3_5_65_SOURCE*.zip' -print0
+          )
+
+          if [ "${#archives[@]}" -ne 1 ]; then
+            echo "Expected exactly one source ZIP."
+            exit 1
+          fi
+
+          mkdir -p "$RUNNER_TEMP/unpacked"
+          unzip -q "${archives[0]}" -d "$RUNNER_TEMP/unpacked"
+
+          mapfile -t manifests < <(
+            find "$RUNNER_TEMP/unpacked" \
+              -type f -name pubspec.yaml
+          )
+
+          if [ "${#manifests[@]}" -ne 1 ]; then
+            echo "Could not identify one Flutter project."
+            exit 1
+          fi
+
+          PROJECT_DIR="$(dirname "${manifests[0]}")"
+
+          rm -rf app
+          mkdir app
+          cp -a "$PROJECT_DIR/." app/
+
+          test -f app/lib/main.dart
+          test -f app/android/AndroidManifest.go2together.xml
+          test -f app/tool/verify_release.py
+
+      - name: Create Android project
+        working-directory: app
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cp android/AndroidManifest.go2together.xml \
+            "$RUNNER_TEMP/FriendsManifest.xml"
+
+          rm -rf android
+
+          flutter create \
+            --platforms=android \
+            --org com.go2together \
+            --project-name go2together .
+
+          cp "$RUNNER_TEMP/FriendsManifest.xml" \
+            android/app/src/main/AndroidManifest.xml
+
+          cp "$RUNNER_TEMP/FriendsManifest.xml" \
+            android/AndroidManifest.go2together.xml
+
+          grep -q 'ACCESS_FINE_LOCATION' \
+            android/app/src/main/AndroidManifest.xml
+
+      - name: Verify release
+        working-directory: app
+        run: python3 tool/verify_release.py
+
+      - name: Get packages
+        working-directory: app
+        run: flutter pub get
+
+      - name: Analyze Dart
+        working-directory: app
+        run: flutter analyze --no-pub lib
+
+      - name: Build APK
+        working-directory: app
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL || 'https://wfssvvoiyytiyygbmbzr.supabase.co' }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY || 'sb_publishable_Y_NkQJjZaN0kDXBuH0y63g_4o10U_V7' }}
+          GOOGLE_MAPS_DEMO_KEY: ${{ secrets.GOOGLE_MAPS_DEMO_KEY }}
+        run: |
+          set -euo pipefail
+
+          test -n "$GOOGLE_MAPS_DEMO_KEY"
+
+          flutter build apk --release \
+            --dart-define=SUPABASE_URL="$SUPABASE_URL" \
+            --dart-define=SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY" \
+            --dart-define=GOOGLE_MAPS_DEMO_KEY="$GOOGLE_MAPS_DEMO_KEY"
+
+          test -s build/app/outputs/flutter-apk/app-release.apk
+
+          sha256sum build/app/outputs/flutter-apk/app-release.apk \
+            > build/app/outputs/flutter-apk/app-release.apk.sha256
+
+      - name: Upload Friends APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Friends-By-Malundh-APK
+          path: |
+            app/build/app/outputs/flutter-apk/app-release.apk
+            app/build/app/outputs/flutter-apk/app-release.apk.sha256
+          if-no-files-found: error
+          retention-days: 14
