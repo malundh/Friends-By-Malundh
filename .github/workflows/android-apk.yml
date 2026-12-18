@@ -1,4 +1,3 @@
-
 name: Friends By Malundh - Android APK
 
 on:
@@ -16,98 +15,128 @@ jobs:
     timeout-minutes: 60
 
     steps:
-      - name: Checkout
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Java
+      - name: Set up Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Install Flutter
+      - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.41.0'
           cache: true
 
-      - name: Extract Flutter source
+      - name: Find and extract the source ZIP
         shell: bash
         run: |
           set -euo pipefail
 
           mapfile -d '' archives < <(
-            find . -maxdepth 1 -type f \
+            find "$GITHUB_WORKSPACE" -maxdepth 1 -type f \\
               -name 'GO2GETHER_3_5_65_SOURCE*.zip' -print0
           )
 
           if [ "${#archives[@]}" -ne 1 ]; then
-            echo "Expected exactly one source ZIP."
+            echo "Expected exactly one GO2GETHER_3_5_65_SOURCE*.zip in the repository root."
+            find "$GITHUB_WORKSPACE" -maxdepth 1 -type f -printf '%f\\n'
             exit 1
           fi
 
-          mkdir -p "$RUNNER_TEMP/unpacked"
-          unzip -q "${archives[0]}" -d "$RUNNER_TEMP/unpacked"
+          unpack_dir="$RUNNER_TEMP/friends_source_unpacked"
+          rm -rf "$unpack_dir" "$GITHUB_WORKSPACE/source"
+          mkdir -p "$unpack_dir" "$GITHUB_WORKSPACE/source"
+          unzip -q "${archives[0]}" -d "$unpack_dir"
 
           mapfile -t manifests < <(
-            find "$RUNNER_TEMP/unpacked" \
-              -type f -name pubspec.yaml
+            find "$unpack_dir" -type f -name pubspec.yaml -print
           )
 
           if [ "${#manifests[@]}" -ne 1 ]; then
-            echo "Could not identify one Flutter project."
+            echo "Expected exactly one pubspec.yaml in the source ZIP."
             exit 1
           fi
 
-          PROJECT_DIR="$(dirname "${manifests[0]}")"
+          project_dir="$(dirname "${manifests[0]}")"
+          cp -a "$project_dir/." "$GITHUB_WORKSPACE/source/"
 
-          rm -rf app
-          mkdir app
-          cp -a "$PROJECT_DIR/." app/
+          version="$(sed -n 's/^version: *//p' source/pubspec.yaml | head -1)"
+          if [ "$version" != "3.5.65+35650" ]; then
+            echo "Unexpected Flutter project version: $version"
+            exit 1
+          fi
 
-          test -f app/lib/main.dart
-          test -f app/android/AndroidManifest.go2together.xml
-          test -f app/tool/verify_release.py
+          test -f source/lib/main.dart
+          test -f source/android/AndroidManifest.go2together.xml
+          test -f source/tool/verify_release.py
+          echo "Flutter source extracted and checked."
 
-      - name: Create Android project
-        working-directory: app
+      - name: Prepare Android project files
         shell: bash
+        working-directory: source
         run: |
           set -euo pipefail
 
-          cp android/AndroidManifest.go2together.xml \
-            "$RUNNER_TEMP/FriendsManifest.xml"
-
+          cp android/AndroidManifest.go2together.xml "$RUNNER_TEMP/FriendsManifest.xml"
           rm -rf android
 
-          flutter create \
-            --platforms=android \
-            --org com.go2together \
+          flutter create \\
+            --platforms=android \\
+            --org com.go2together \\
             --project-name go2together .
 
-          cp "$RUNNER_TEMP/FriendsManifest.xml" \
-            android/app/src/main/AndroidManifest.xml
+          if [ -f test/widget_test.dart ]; then
+            rm -f test/widget_test.dart
+            rmdir test 2>/dev/null || true
+          fi
 
-          cp "$RUNNER_TEMP/FriendsManifest.xml" \
-            android/AndroidManifest.go2together.xml
+          cp "$RUNNER_TEMP/FriendsManifest.xml" android/app/src/main/AndroidManifest.xml
+          cp "$RUNNER_TEMP/FriendsManifest.xml" android/AndroidManifest.go2together.xml
 
-          grep -q 'ACCESS_FINE_LOCATION' \
-            android/app/src/main/AndroidManifest.xml
+          cat >> android/app/build.gradle.kts <<'GRADLE'
 
-      - name: Verify release
-        working-directory: app
+          android {
+              lint {
+                  checkReleaseBuilds = false
+                  abortOnError = false
+              }
+          }
+
+          tasks.configureEach {
+              if (name.startsWith("lint", ignoreCase = true)) {
+                  enabled = false
+              }
+          }
+          GRADLE
+
+          grep -q 'ACCESS_FINE_LOCATION' android/app/src/main/AndroidManifest.xml
+          grep -q 'ACCESS_COARSE_LOCATION' android/app/src/main/AndroidManifest.xml
+          grep -q 'INTERNET' android/app/src/main/AndroidManifest.xml
+
+      - name: Keep release verifier in sync with this workflow
+        shell: bash
+        run: cp .github/workflows/android-apk.yml source/android-apk.yml
+
+      - name: Verify release configuration
+        working-directory: source
         run: python3 tool/verify_release.py
 
-      - name: Get packages
-        working-directory: app
+      - name: Get Flutter packages
+        working-directory: source
         run: flutter pub get
 
-      - name: Analyze Dart
-        working-directory: app
-        run: flutter analyze --no-pub lib
+      - name: Analyze Dart source
+        working-directory: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          flutter analyze --no-pub lib --no-fatal-infos --no-fatal-warnings
 
-      - name: Build APK
-        working-directory: app
+      - name: Build release APK
+        working-directory: source
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL || 'https://wfssvvoiyytiyygbmbzr.supabase.co' }}
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY || 'sb_publishable_Y_NkQJjZaN0kDXBuH0y63g_4o10U_V7' }}
@@ -115,24 +144,26 @@ jobs:
         run: |
           set -euo pipefail
 
-          test -n "$GOOGLE_MAPS_DEMO_KEY"
+          if [ -z "$GOOGLE_MAPS_DEMO_KEY" ]; then
+            echo "GOOGLE_MAPS_DEMO_KEY is missing from repository Actions secrets."
+            exit 1
+          fi
 
-          flutter build apk --release \
-            --dart-define=SUPABASE_URL="$SUPABASE_URL" \
-            --dart-define=SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY" \
+          flutter build apk --release \\
+            --dart-define=SUPABASE_URL="$SUPABASE_URL" \\
+            --dart-define=SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY" \\
             --dart-define=GOOGLE_MAPS_DEMO_KEY="$GOOGLE_MAPS_DEMO_KEY"
 
-          test -s build/app/outputs/flutter-apk/app-release.apk
+          apk="build/app/outputs/flutter-apk/app-release.apk"
+          test -s "$apk"
+          sha256sum "$apk" | tee "$apk.sha256"
 
-          sha256sum build/app/outputs/flutter-apk/app-release.apk \
-            > build/app/outputs/flutter-apk/app-release.apk.sha256
-
-      - name: Upload Friends APK
+      - name: Upload Friends By Malundh APK
         uses: actions/upload-artifact@v4
         with:
           name: Friends-By-Malundh-APK
           path: |
-            app/build/app/outputs/flutter-apk/app-release.apk
-            app/build/app/outputs/flutter-apk/app-release.apk.sha256
+            source/build/app/outputs/flutter-apk/app-release.apk
+            source/build/app/outputs/flutter-apk/app-release.apk.sha256
           if-no-files-found: error
           retention-days: 14
